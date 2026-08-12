@@ -5,6 +5,7 @@ from typing import Any
 from dotenv import load_dotenv
 import streamlit as st
 from langchain_core.documents import Document
+from langchain_core.messages import HumanMessage
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 import numpy as np
 import faiss
@@ -139,12 +140,43 @@ def create_vectorstore(documents: list[Document]):
 
 
 def run_rag(query: str, vectorstore) -> tuple[str, list[Document]]:
-    # Retrieve top documents and produce a simple concatenated answer.
+    # Retrieve top documents and generate an answer using ChatGoogleGenerativeAI.
     retriever = vectorstore.as_retriever(search_kwargs={"k": 4})
     source_docs = retriever.get_relevant_documents(query)
-    # Simple answer: concatenate top chunks as context.
+    
+    # Build context from retrieved documents
     context = "\n\n".join([d.page_content for d in source_docs])
-    answer = f"Context from top documents:\n\n{context}\n\nQuestion: {query}\n\n(Answer generated locally; integrate ChatGoogleGenerativeAI for full LLM answers.)"
+    
+    # Create prompt with context and query
+    prompt = f"""Based on the following context from the uploaded documents, please answer the user's question.
+
+Context:
+{context}
+
+Question: {query}
+
+Please provide a clear and concise answer based on the context provided."""
+    
+    # Generate answer using ChatGoogleGenerativeAI
+    chat_model = get_chat_model()
+    message = HumanMessage(content=prompt)
+    response = chat_model.invoke([message])
+    
+    # Extract text properly from response
+    if isinstance(response.content, str):
+        answer = response.content
+    elif isinstance(response.content, list):
+        # If content is a list of content blocks, extract the text
+        text_parts = []
+        for block in response.content:
+            if isinstance(block, dict):
+                text_parts.append(block.get('text', ''))
+            else:
+                text_parts.append(str(block))
+        answer = "\n".join(text_parts)
+    else:
+        answer = str(response.content)
+    
     return answer, source_docs
 
 
@@ -191,7 +223,7 @@ def main() -> None:
             st.markdown(f"**Assistant:** {answer}")
             if source_docs:
                 with st.expander("Source documents and chunks", expanded=False):
-                    for src in source_docs:
+                    for j, src in enumerate(source_docs):
                         metadata = src.metadata or {}
                         source_name = metadata.get("source", "unknown source")
                         page = metadata.get("page")
@@ -201,7 +233,7 @@ def main() -> None:
                             "Chunk text",
                             value=src.page_content,
                             height=180,
-                            key=f"source_{i}_{source_name}_{page}",
+                            key=f"source_{i}_{j}_{source_name}_{page}",
                         )
             if i < len(st.session_state.chat_history) - 1:
                 st.markdown("---")
